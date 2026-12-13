@@ -168,6 +168,7 @@ public class MainActivity extends Activity {
     private static final int REQ_WRITE_STORAGE = 1001;
     private DownloadTask pendingDownload;
     private DownloadTask activeDownload;
+    private File pendingUpdateApk;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -613,7 +614,10 @@ public class MainActivity extends Activity {
                     @Override
                     public void onDone(File file) {
                         progress.dismiss();
-                        if (!isFinishing()) installUpdate(file);
+                        if (!isFinishing()) {
+                            pendingUpdateApk = file;
+                            installUpdate(file);
+                        }
                     }
 
                     @Override
@@ -642,6 +646,7 @@ public class MainActivity extends Activity {
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                             | Intent.FLAG_ACTIVITY_NEW_TASK);
+            pendingUpdateApk = null;
             startActivity(intent);
         } catch (Exception error) {
             toast("无法打开安装器：" + error.getMessage());
@@ -3049,6 +3054,12 @@ public class MainActivity extends Activity {
         if (toolbar != null) ScreenInsets.applyChromePadding(toolbar);
         if (overlayHost != null) ScreenInsets.applyOverlayPadding(overlayHost);
         applyPageInsets();
+        if (pendingUpdateApk != null
+                && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+            File apk = pendingUpdateApk;
+            pendingUpdateApk = null;
+            installUpdate(apk);
+        }
         if (current != null) {
             try {
                 current.session.setActive(true);

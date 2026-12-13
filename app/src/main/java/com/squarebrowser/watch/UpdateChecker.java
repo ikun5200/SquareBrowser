@@ -117,6 +117,15 @@ final class UpdateChecker {
             }
             File target = new File(dir, "SquareBrowser-" + info.versionName
                     + "-" + info.abi + ".apk");
+            try {
+                if (target.isFile() && (info.size <= 0 || target.length() == info.size)
+                        && info.sha256 != null
+                        && info.sha256.equalsIgnoreCase(sha256(target))) {
+                    main.post(() -> callback.onDone(target));
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
             String lastError = "下载失败";
             for (String url : downloadUrls(info.url)) {
                 try {
