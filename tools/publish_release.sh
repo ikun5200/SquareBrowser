@@ -64,8 +64,19 @@ if ! git diff --cached --quiet; then
 fi
 
 echo "==> 创建 GitHub Release $TAG"
-gh release create "$TAG" --repo "$REPO" --title "$NAME" --notes "$NOTES" \
-  "dist/releases/$A64" "dist/releases/$A32"
+gh release create "$TAG" --repo "$REPO" --title "$NAME" --notes "$NOTES"
+RID=$(gh release view "$TAG" --repo "$REPO" --json databaseId --jq .databaseId)
+TOKEN=$(gh auth token)
+for FILE in "dist/releases/$A64" "dist/releases/$A32"; do
+  ASSET=$(basename "$FILE")
+  echo "==> 上传 $ASSET"
+  curl -fsS --max-time 1800 -X POST \
+    -H "Authorization: token $TOKEN" \
+    -H 'Content-Type: application/octet-stream' \
+    --data-binary @"$FILE" \
+    "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=$ASSET" \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("state")=="uploaded", d; print(d["size"])'
+done
 
 python3 - "$CODE" "$NAME" "$NOTES" "$A64" "$A32" <<'PY'
 import hashlib, json, os, sys
