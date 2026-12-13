@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "SquareBrowser Force Dark",
+  "version": "2.1",
+  "description": "Forces a dark color scheme on web pages.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "force-dark@squarebrowser.local"
+    }
+  },
+  "permissions": ["geckoViewAddons", "*://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["*://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

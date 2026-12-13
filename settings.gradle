@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        // The 275 MB GeckoView AAR is pinned locally so builds stay offline-repeatable.
+        mavenLocal()
+        maven { url "https://maven.mozilla.org/maven2/" }
+    }
+}
+
+rootProject.name = "SquareBrowser"
+include ":app"

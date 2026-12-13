@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>方屏浏览器</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --surface: #151b23;
+    --surface2: #1c2530;
+    --line: #243140;
+    --text: #e6edf3;
+    --dim: #8b98a5;
+    --accent: #4da3ff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans CJK SC", sans-serif;
+    padding: 12px 10px 18px;
+    line-height: 1.35;
+  }
+  .head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px; flex: 0 0 auto;
+    background: linear-gradient(145deg, #4da3ff, #2b6fb8);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 17px; color: #04101d;
+  }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .sub { font-size: 10px; color: var(--dim); margin-top: 2px; }
+  form { display: flex; gap: 6px; margin: 10px 0 12px; }
+  input[type="search"] {
+    flex: 1 1 auto; min-width: 0; height: 38px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text);
+    padding: 0 10px; font-size: 13px; outline: none;
+  }
+  input[type="search"]:focus { border-color: var(--accent); }
+  button {
+    flex: 0 0 auto; height: 38px; padding: 0 12px; border-radius: 10px; border: 0;
+    background: var(--accent); color: #04101d; font-size: 13px; font-weight: 650;
+    touch-action: manipulation;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  a.tile {
+    display: block; text-decoration: none; color: var(--text);
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 9px 8px; min-height: 52px;
+    touch-action: manipulation;
+  }
+  a.tile:active { background: var(--surface2); }
+  .t { font-size: 13px; font-weight: 600; }
+  .d { font-size: 9px; color: var(--dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tip {
+    margin-top: 12px; padding: 9px 10px; border-radius: 10px;
+    background: rgba(77,163,255,.08); border: 1px solid rgba(77,163,255,.22);
+    font-size: 10px; color: #b9c7d6;
+  }
+  .tip b { color: var(--accent); font-weight: 600; }
+  @media (max-width: 240px) {
+    body { padding: 9px 8px 14px; }
+    h1 { font-size: 14px; }
+    .logo { width: 30px; height: 30px; font-size: 15px; }
+    input[type="search"], button { height: 34px; font-size: 12px; }
+    a.tile { min-height: 46px; padding: 7px; }
+    .t { font-size: 12px; }
+    .d { font-size: 8px; }
+  }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="logo">方</div>
+    <div>
+      <h1>方屏浏览器</h1>
+      <div class="sub">Gecko 内核 · 2.0.1 · 为 1:1 屏幕设计</div>
+    </div>
+  </div>
+
+  <form action="https://www.bing.com/search" method="get" autocomplete="off">
+    <input type="search" name="q" placeholder="搜索或输入网址" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="submit">搜索</button>
+  </form>
+
+  <div class="grid">
+    <a class="tile" href="https://www.bing.com"><div class="t">Bing</div><div class="d">bing.com</div></a>
+    <a class="tile" href="https://www.baidu.com"><div class="t">百度</div><div class="d">baidu.com</div></a>
+    <a class="tile" href="https://www.google.com"><div class="t">Google</div><div class="d">google.com</div></a>
+    <a class="tile" href="https://zh.wikipedia.org"><div class="t">维基百科</div><div class="d">wikipedia.org</div></a>
+    <a class="tile" href="https://m.bilibili.com"><div class="t">哔哩哔哩</div><div class="d">bilibili.com</div></a>
+    <a class="tile" href="https://www.zhihu.com"><div class="t">知乎</div><div class="d">zhihu.com</div></a>
+    <a class="tile" href="https://github.com"><div class="t">GitHub</div><div class="d">github.com</div></a>
+    <a class="tile" href="https://www.youtube.com"><div class="t">YouTube</div><div class="d">youtube.com</div></a>
+  </div>
+
+  <div class="tip">
+    <b>提示：</b>底部工具栏是 ←、→、地址、标签、菜单。菜单里可以切换桌面版、全屏、书签、历史和设置。页面太小可以双指缩放。
+  </div>
+</body>
+</html>
