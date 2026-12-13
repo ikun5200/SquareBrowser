@@ -110,4 +110,4 @@ PY
 git add update.json
 git commit -m "Update manifest for $NAME"
 git push origin HEAD:main
-echo "==> 已发布 $TAG：https://github.com/$REPO/releases/tag/$TAG"
+echo "==> 已发布 ${TAG}: https://github.com/$REPO/releases/tag/$TAG"
