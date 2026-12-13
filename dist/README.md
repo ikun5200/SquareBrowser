@@ -1,37 +1,53 @@
-# 方屏浏览器（SquareBrowser）v2.0
+# 方屏浏览器（SquareBrowser）v2.0.1
 
 面向小方屏 Android 手表的单内核浏览器。**只使用随 APK 打包的 GeckoView 128 内核，不调用系统 WebView，也没有“极速模式 / 兼容模式”切换。** 原来的浏览、标签、地址、书签、历史、下载、密码、DoH、暗黑、全屏、页内查找、分享等功能均保留，并补上了四入口底栏、网页铺满/完整避角两种显示方式和 R 角安全区校准。
 
 - 包名：`com.squarebrowser.watch`
-- 版本：`2.0`（versionCode 7）
+- 版本：`2.0.1`（versionCode 8）
 - 正式签名证书 SHA-256：`c26d52eed41a0037990f0216371213f44399d933a6305be9d1c70fb32d1ecaeb`
 - 内核：Mozilla GeckoView `128.0.20240715142704`，随 APK 离线携带
 - 适用：Android 8.0+（API 26+），`arm64-v8a` 或 `armeabi-v7a`
+- 仓库与在线更新：[github.com/ikun5200/SquareBrowser](https://github.com/ikun5200/SquareBrowser)
 
 ---
 
 ## 一、装哪个 APK
 
-安装包在 `手表浏览器/2.0/`：
+安装包在 `手表浏览器/2.0.1/`，也可以从 [GitHub Releases](https://github.com/ikun5200/SquareBrowser/releases/latest) 下载：
 
 | 文件 | 大小 | 适用 |
 |---|---|---|
-| `SquareBrowser-2.0-arm64-v8a.apk` | 约 75 MB | **优先**。ZM10/M16 为 arm64-v8a 系统 |
-| `SquareBrowser-2.0-armeabi-v7a.apk` | 约 72 MB | 32 位系统或上面安装失败时使用 |
+| `SquareBrowser-2.0.1-arm64-v8a.apk` | 约 75 MB | **优先**。ZM10/M16 为 arm64-v8a 系统 |
+| `SquareBrowser-2.0.1-armeabi-v7a.apk` | 约 72 MB | 32 位系统或上面安装失败时使用 |
 
 两个包不能同时安装（同一个包名），按设备架构选一个即可。正式包使用与 1.5 相同的签名，可直接覆盖升级，书签、历史、设置和密码记录沿用原 SharedPreferences / Keystore 别名。
 
 安装方式：
 
 ```bash
-adb install -r "2.0/SquareBrowser-2.0-arm64-v8a.apk"
+adb install -r "2.0.1/SquareBrowser-2.0.1-arm64-v8a.apk"
 ```
 
 或把 APK 拷进手表，用文件管理器点开安装（需要允许“安装未知应用”）。
 
+### 在线更新
+
+- 应用启动约 4 秒后静默检查一次 `update.json`；也可在“菜单 → 设置 → 检查更新”手动检查。
+- 清单与 APK 优先使用镜像（jsDelivr、ghproxy、gh-proxy），失败后回退 GitHub 直连。
+- 下载完成后校验 SHA-256 与文件大小，通过后才交给系统安装器；首次更新需要允许本应用“安装未知应用”。
+- 每次发布由 `tools/publish_release.sh` 自动生成 `update.json`、创建 GitHub Release 并上传两个 APK。
+
+### 2.0.1 修复
+
+- 修复点击 `target="_blank"` / `window.open()` 外部链接时的崩溃：
+  `AssertionError: Must use an unopened GeckoSession instance`。新会话现在以未打开状态交给 GeckoView，Gecko 打开并开始加载后再切换标签。
+- 修复从其他应用通过 `ACTION_VIEW` 打开 http(s) 链接时只显示主页的问题。
+- 新增 GitHub 镜像在线更新与 SHA-256 校验。
+- 2.0 的界面、安全区、DoH、密码、下载与媒体暂停保持不变。
+
 ### 覆盖升级说明
 
-- 1.5 可以原地升级到 2.0，不需要卸载；`1.5/` 目录中的旧包保持原样。
+- 1.5 / 2.0 可以原地升级到 2.0.1，不需要卸载；旧目录中的安装包保持原样。
 - 升级后首次启动只加载当前标签；其余恢复标签先显示标题和地址，点开时才联网加载。
 - 1.5 的系统 WebView 模式被移除；所有网页都由内置 GeckoView 渲染。
 
@@ -76,7 +92,11 @@ adb install -r "2.0/SquareBrowser-2.0-arm64-v8a.apk"
 
 | 项目 | 结果 | 说明 |
 |---|---|---|
-| 覆盖升级 1.5 → 2.0 | 通过 | 同包名、同签名，`versionCode 6 → 7`，无需卸载 |
+| 覆盖升级 1.5 → 2.0.1 | 通过 | 同包名、同签名，`versionCode 6 → 8`，无需卸载 |
+| 新窗口外部链接 | 通过 | 修复 `target=_blank` 的 `Must use an unopened GeckoSession` 崩溃，新标签正常打开 |
+| ACTION_VIEW 外部链接 | 通过 | 从其他应用打开 http(s) 链接直达网页，不再只显示主页 |
+| 在线更新检查 | 通过 | 自动发现 2.0.1，显示版本、说明、架构与大小 |
+| 更新下载 | 通过 | 镜像下载进度正常推进；SHA-256 与系统安装确认待在实机完成 |
 | 仅内置内核启动 | 通过 | 无系统 WebView 初始化；Gecko 进程正常 |
 | 冷启动（模拟器） | 0.7–1.5 秒 | `am start -W` 实测；手表会明显更慢 |
 | 内存（模拟器） | 约 182 MB PSS | 含 Gecko 主进程；后台标签按需加载 |
@@ -94,7 +114,7 @@ adb install -r "2.0/SquareBrowser-2.0-arm64-v8a.apk"
 | 真实 R 角、手表速度、耗电 | 未验证 | 需要实机 |
 | B 站手机版网页播放 | 受限 | 站点主动跳转客户端；桌面 UA 下可播放 |
 
-截图见 `dist/screenshots/`：`home.png`、`menu.png`、`tabs.png`、`settings.png`、`calibration.png`、`page-inset.png`、`fullscreen.png`、`bookmarks.png`、`password-save.png`、`password-autofill.png`、`downloads.png`、`forum.png`、`bilibili-home.png`、`bilibili-play.png`、`media-pause.png`。
+截图见 `dist/screenshots/`：`home.png`、`menu.png`、`tabs.png`、`settings.png`、`calibration.png`、`page-inset.png`、`fullscreen.png`、`bookmarks.png`、`password-save.png`、`password-autofill.png`、`downloads.png`、`forum.png`、`bilibili-home.png`、`bilibili-play.png`、`media-pause.png`、`update.png`。
 
 ---
 
@@ -117,7 +137,7 @@ cd SquareBrowser-gecko
 JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleRelease
 ```
 
-- `app/build.gradle`：`minSdk 26`、`targetSdk 34`、`versionCode 7`、ABI splits（arm64-v8a / armeabi-v7a）。
+- `app/build.gradle`：`minSdk 26`、`targetSdk 34`、`versionCode 8`、ABI splits（arm64-v8a / armeabi-v7a）。
 - 签名读取根目录的 `keystore.properties` 与 `keystore/`（不随源码包分发）。
 - GeckoView 128 AAR 固定在本地 Maven 仓库（`~/.m2/repository`），`settings.gradle` 已加入 `mavenLocal()`；离线构建不再依赖 Mozilla Maven 的大文件下载。
 - 单元测试：`./gradlew :app:testDebugUnitTest`（本次主要验证为模拟器端到端测试，Gecko 内核本身没有离线单测）。
