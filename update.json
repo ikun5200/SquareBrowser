@@ -5,13 +5,13 @@
   "apks": {
     "arm64-v8a": {
       "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.0.1/SquareBrowser-2.0.1-arm64-v8a.apk",
-      "sha256": "e4642378fe86c2dce27d8c0d4ccd3a81d1bd016b8700b26d77de0d3492cb90f1",
-      "size": 79080223
+      "sha256": "4beecc856316ebfb7866948b38ef1fe637da2ef4d420dfbb6ff8084753ec2b6a",
+      "size": 79080391
     },
     "armeabi-v7a": {
       "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.0.1/SquareBrowser-2.0.1-armeabi-v7a.apk",
-      "sha256": "f0140db6b951ae3d88642ab7485e2b04d94691e4418698e7c0b87fb132fa62ba",
-      "size": 75508175
+      "sha256": "f030b9d5ac7a2c3e63c416402a837ea55e3f90a10152a92b698033a1aeaee0eb",
+      "size": 75508339
     }
   }
 }

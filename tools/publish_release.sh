@@ -70,7 +70,7 @@ TOKEN=$(gh auth token)
 for FILE in "dist/releases/$A64" "dist/releases/$A32"; do
   ASSET=$(basename "$FILE")
   echo "==> 上传 $ASSET"
-  curl -fsS --max-time 1800 -X POST \
+  curl -fsS --http1.1 --retry 5 --retry-all-errors --max-time 1800 -X POST \
     -H "Authorization: token $TOKEN" \
     -H 'Content-Type: application/octet-stream' \
     --data-binary @"$FILE" \
