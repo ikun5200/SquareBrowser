@@ -30,7 +30,6 @@ final class UpdateChecker {
     private static final String REPO = "ikun5200/SquareBrowser";
     private static final String RAW = "https://raw.githubusercontent.com/" + REPO + "/main/";
     private static final String[] MANIFEST_URLS = {
-            "https://cdn.jsdelivr.net/gh/" + REPO + "@main/update.json",
             "https://ghproxy.net/" + RAW + "update.json",
             "https://gh-proxy.com/" + RAW + "update.json",
             RAW + "update.json"
