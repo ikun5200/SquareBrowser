@@ -1,17 +1,17 @@
 {
-  "versionCode": 8,
-  "versionName": "2.0.1",
-  "notes": "2.0.1：修复新窗口/外部链接崩溃；新增镜像在线更新与 SHA-256 校验。",
+  "versionCode": 9,
+  "versionName": "2.1.0",
+  "notes": "2.1.0：支持从其他应用通过外部链接跳转；重做下载管理，下载中显示速度/大小/百分比与进度条，支持暂停、继续、断点续传，重新打开应用自动恢复未完成任务；下载的 APK 点击即可安装；内置 GitHub 高速镜像并自动选择最快线路，设置可指定镜像，新增镜像测速页；在线更新复用镜像选择。",
   "apks": {
     "arm64-v8a": {
-      "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.0.1/SquareBrowser-2.0.1-arm64-v8a.apk",
-      "sha256": "7a6fa504530fe44aa32fa4b47b026a7e32da23333d7a0df17d749ff441387922",
-      "size": 79080283
+      "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.1.0/SquareBrowser-2.1.0-arm64-v8a.apk",
+      "sha256": "bb74e06c3cb8de217720c1ec5b41b5a8a347ccd3cbfd72cdea71fe3ffca5ad72",
+      "size": 79097003
     },
     "armeabi-v7a": {
-      "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.0.1/SquareBrowser-2.0.1-armeabi-v7a.apk",
-      "sha256": "520f22e763a8bd1484d88ac72739cee7776744f423baf11fb1a05e0aac3e8f35",
-      "size": 75508231
+      "url": "https://github.com/ikun5200/SquareBrowser/releases/download/v2.1.0/SquareBrowser-2.1.0-armeabi-v7a.apk",
+      "sha256": "c1278135209c5cf442a4257e30e6a1b1872edf6be5c132ebbc7309b5de5fac85",
+      "size": 75524955
     }
   }
 }
