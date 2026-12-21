@@ -19,6 +19,8 @@ public final class BrowserTab {
     /** Restored tab metadata exists, but its page is only loaded once the tab is selected. */
     public boolean pendingLoad;
     public String pendingUrl;
+    /** Last main-frame http(s) request, used to keep the original GitHub URL across redirects. */
+    public String lastRequestUri;
     /** New-window session returned unopened to Gecko; select it once Gecko starts the page. */
     public boolean selectWhenStarted;
 

@@ -12,6 +12,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
@@ -98,6 +99,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -119,6 +121,8 @@ public class MainActivity extends Activity {
     private static final String OVERLAY_DOWNLOADS = "downloads";
     private static final String OVERLAY_SETTINGS = "settings";
     private static final String OVERLAY_PASSWORDS = "passwords";
+    private static final String OVERLAY_MIRRORS = "mirrors";
+    private static final String APK_MIME = "application/vnd.android.package-archive";
 
     private static GeckoRuntime sRuntime;
     private static boolean autoUpdateChecked;
@@ -147,8 +151,10 @@ public class MainActivity extends Activity {
     private LinearLayout downloadBar;
     private ProgressBar downloadProgress;
     private TextView downloadLabel;
-    private Runnable hideDownloadBar;
     private Handler uiHandler;
+    private DownloadManager downloadManager;
+    private RowAdapter downloadsAdapter;
+    private TextView downloadsEmptyView;
 
     private final ArrayList<BrowserTab> tabs = new ArrayList<>();
     private BrowserTab current;
@@ -166,9 +172,30 @@ public class MainActivity extends Activity {
     private String homeDataUrl;
 
     private static final int REQ_WRITE_STORAGE = 1001;
-    private DownloadTask pendingDownload;
-    private DownloadTask activeDownload;
+    private boolean writePermissionRequested = false;
     private File pendingUpdateApk;
+    private String pendingInstallUri;
+    private boolean mirrorTesting = false;
+    private String mirrorTestingId;
+    private int mirrorTestDone = 0;
+    private int mirrorTestTotal = 0;
+    private GitHubMirrors.Snapshot mirrorSnapshot;
+    private final Map<String, GitHubMirrors.TestResult> liveMirrorResults = new HashMap<>();
+
+    private final DownloadManager.Listener downloadListener = new DownloadManager.Listener() {
+        @Override
+        public void onDownloadsChanged() {
+            if (isFinishing() || isDestroyed()) return;
+            updateDownloadBar();
+            refreshDownloadsOverlay();
+        }
+
+        @Override
+        public void onDownloadFinished(String name, boolean isApk) {
+            if (isFinishing() || isDestroyed()) return;
+            toast("下载完成：" + name + (isApk ? "（点击安装）" : ""));
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -176,6 +203,8 @@ public class MainActivity extends Activity {
         uiHandler = new Handler(Looper.getMainLooper());
         store = new Store(this);
         passwordStore = new PasswordStore(this);
+        downloadManager = DownloadManager.get(this);
+        downloadManager.addListener(downloadListener);
 
         ActivityManager activityManager =
                 (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
@@ -196,10 +225,10 @@ public class MainActivity extends Activity {
         }
         applyKeepScreenOn();
         cleanupTempDownloads();
-        String launchUrl = intentUrl(getIntent());
+        String launchUrl = savedInstanceState == null ? intentUrl(getIntent()) : null;
         if ("about:blank".equals(launchUrl)) launchUrl = null;
         if (launchUrl != null && !launchUrl.isEmpty()) {
-            createTab(launchUrl, false, true, true);
+            openExternalUrl(launchUrl);
         } else {
             restoreSessionOrHome();
         }
@@ -217,19 +246,70 @@ public class MainActivity extends Activity {
         String url = intentUrl(intent);
         if ("about:blank".equals(url)) url = null;
         if (url != null && !url.isEmpty()) {
-            createTab(url, false, true, true);
+            openExternalUrl(url);
         }
     }
 
-    /** Accepts both the internal EXTRA_URL and android.intent.action.VIEW http(s) links. */
+    private void openExternalUrl(String url) {
+        if (url == null || url.isEmpty() || runtime == null) return;
+        if (overlayShown) hideOverlay();
+        if (fullscreen) setFullscreen(false);
+        if (!chromeVisible) setChromeVisible(true);
+        createTab(url, false, true, true);
+        toast("已打开外部链接");
+    }
+
+    /** Accepts EXTRA_URL, ACTION_VIEW http(s) links, intent:// links and shared text URLs. */
     private static String intentUrl(Intent intent) {
         if (intent == null) return null;
         String extra = intent.getStringExtra(EXTRA_URL);
-        if (extra != null && !extra.isEmpty()) return extra;
+        String normalized = normalizeExternalUrl(extra);
+        if (normalized != null) return normalized;
         Uri data = intent.getData();
-        if (data == null) return null;
-        String value = data.toString();
-        return value.startsWith("http://") || value.startsWith("https://") ? value : null;
+        if (data != null) {
+            normalized = normalizeExternalUrl(data.toString());
+            if (normalized != null) return normalized;
+            if ("intent".equalsIgnoreCase(data.getScheme())) {
+                try {
+                    Intent parsed = Intent.parseUri(
+                            data.toString(), Intent.URI_INTENT_SCHEME);
+                    Uri parsedData = parsed.getData();
+                    normalized = normalizeExternalUrl(
+                            parsedData == null ? null : parsedData.toString());
+                    if (normalized != null) return normalized;
+                    normalized = normalizeExternalUrl(
+                            parsed.getStringExtra("browser_fallback_url"));
+                    if (normalized != null) return normalized;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (text != null) {
+                java.util.regex.Matcher matcher = java.util.regex.Pattern
+                        .compile("https?://[^\\s\\u3000]+")
+                        .matcher(text);
+                if (matcher.find()) {
+                    String found = matcher.group();
+                    while (!found.isEmpty()
+                            && ".,;:!?)]}，。；：！？）】".indexOf(found.charAt(found.length() - 1)) >= 0) {
+                        found = found.substring(0, found.length() - 1);
+                    }
+                    return normalizeExternalUrl(found);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeExternalUrl(String value) {
+        if (value == null) return null;
+        value = value.trim();
+        if (value.startsWith("//")) value = "https:" + value;
+        String lower = value.toLowerCase(Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return value;
+        return null;
     }
 
     // ---------------------------------------------------------------------
@@ -463,6 +543,204 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showMirrorSelectDialog() {
+        final List<String> ids = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        ids.add(GitHubMirrors.MODE_AUTO);
+        labels.add("自动（选择最快）");
+        ids.add(GitHubMirrors.MODE_DIRECT);
+        labels.add("直连（不使用镜像）");
+        for (GitHubMirrors.Mirror mirror : GitHubMirrors.MIRRORS) {
+            ids.add(mirror.id);
+            labels.add(mirror.name);
+        }
+        String current = store.githubMirror();
+        int checked = ids.indexOf(current);
+        if (checked < 0) checked = 0;
+        new AlertDialog.Builder(this)
+                .setTitle("GitHub 下载镜像")
+                .setSingleChoiceItems(labels.toArray(new String[0]), checked,
+                        (dialog, which) -> {
+                            store.setGithubMirror(ids.get(which));
+                            dialog.dismiss();
+                            toast("镜像：" + GitHubMirrors.settingLabel(store));
+                            showSettingsOverlay();
+                        })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showMirrorTestOverlay() {
+        overlayKind = OVERLAY_MIRRORS;
+        if (!mirrorTesting) mirrorSnapshot = GitHubMirrors.loadSnapshot(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Ui.BG);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+
+        TextView note = Ui.text(this,
+                "自动模式会优先使用测速最快的镜像；结果过期或未测速时，下载前会自动探测。"
+                        + "样本 256 KB，结果仅代表当前网络。",
+                9, Ui.DIM);
+        note.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), Ui.dp(this, 6));
+        container.addView(note, new LinearLayout.LayoutParams(MP, WC));
+
+        Button autoButton = smallButton("自动选择最快镜像", false, () -> {
+            store.setGithubMirror(GitHubMirrors.MODE_AUTO);
+            toast("镜像：" + GitHubMirrors.settingLabel(store));
+            showMirrorTestOverlay();
+        });
+        LinearLayout.LayoutParams autoParams =
+                new LinearLayout.LayoutParams(MP, Ui.dp(this, 34));
+        autoParams.bottomMargin = Ui.dp(this, 6);
+        container.addView(autoButton, autoParams);
+
+        if (mirrorTesting) {
+            TextView status = Ui.text(this,
+                    "正在测速 " + mirrorTestDone + "/" + mirrorTestTotal + "…",
+                    10, Ui.ACCENT);
+            status.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), Ui.dp(this, 4));
+            container.addView(status, new LinearLayout.LayoutParams(MP, WC));
+        }
+
+        GitHubMirrors.Snapshot snapshot = mirrorSnapshot;
+        GitHubMirrors.TestResult fastest = GitHubMirrors.fastest(snapshot);
+        String mode = store.githubMirror();
+        boolean auto = GitHubMirrors.MODE_AUTO.equals(mode)
+                || GitHubMirrors.byId(mode) == null;
+        for (GitHubMirrors.Mirror mirror : GitHubMirrors.MIRRORS) {
+            GitHubMirrors.TestResult result = liveMirrorResults.get(mirror.id);
+            if (result == null && snapshot != null) {
+                result = GitHubMirrors.resultFor(snapshot, mirror.id);
+            }
+            boolean fastestThis = fastest != null && mirror.id.equals(fastest.id);
+            boolean manualSelected = mode.equals(mirror.id);
+            boolean testingThis = mirrorTesting && mirror.id.equals(mirrorTestingId);
+            addMirrorCard(container, mirror, result, manualSelected || (auto && fastestThis),
+                    manualSelected, fastestThis, testingThis);
+        }
+
+        scroll.addView(container, new FrameLayout.LayoutParams(MP, WC));
+        showOverlay(overlayBase("镜像测速", scroll,
+                mirrorTesting ? null : "开始测速", this::startMirrorTest));
+    }
+
+    private void addMirrorCard(
+            LinearLayout container,
+            GitHubMirrors.Mirror mirror,
+            GitHubMirrors.TestResult result,
+            boolean inUse,
+            boolean manualSelected,
+            boolean fastest,
+            boolean testingThis) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Ui.rippleBg(
+                this, Ui.SURFACE, 10, Ui.DIVIDER, 0.7f, Ui.RIPPLE));
+        row.setPadding(Ui.dp(this, 9), Ui.dp(this, 7),
+                Ui.dp(this, 7), Ui.dp(this, 7));
+
+        LinearLayout textColumn = new LinearLayout(this);
+        textColumn.setOrientation(LinearLayout.VERTICAL);
+        String title = mirror.name;
+        if (inUse) title += " · 使用中";
+        if (fastest) title += " · 最快";
+        TextView titleView = Ui.text(this, title, 11, inUse ? Ui.ACCENT : Ui.TEXT);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+
+        String subtitle;
+        if (testingThis) {
+            subtitle = "测速中…";
+        } else if (result != null && result.ok) {
+            subtitle = formatSpeed(result.speedBps) + " · 延迟 " + result.latencyMs + " ms";
+            if (!mirrorTesting && result.bytes > 0) {
+                subtitle += " · 样本 " + formatSize(result.bytes);
+            }
+        } else if (result != null) {
+            subtitle = "失败：" + (result.error.isEmpty() ? "不可用" : result.error);
+        } else if (mirrorTesting) {
+            subtitle = "等待测速…";
+        } else {
+            subtitle = "尚未测速";
+        }
+        TextView subtitleView = Ui.text(this, subtitle, 9,
+                result != null && !result.ok && !testingThis ? Ui.DANGER : Ui.DIM);
+        subtitleView.setSingleLine(true);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subtitleParams =
+                new LinearLayout.LayoutParams(MP, WC);
+        subtitleParams.topMargin = Ui.dp(this, 2);
+        textColumn.addView(titleView);
+        textColumn.addView(subtitleView, subtitleParams);
+        row.addView(textColumn, new LinearLayout.LayoutParams(0, WC, 1f));
+
+        Runnable choose = () -> {
+            store.setGithubMirror(mirror.id);
+            toast("镜像：" + mirror.name);
+            showMirrorTestOverlay();
+        };
+        Button chooseButton = smallButton(manualSelected ? "已选" : "使用",
+                manualSelected, choose);
+        LinearLayout.LayoutParams buttonParams =
+                new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 32));
+        buttonParams.leftMargin = Ui.dp(this, 4);
+        row.addView(chooseButton, buttonParams);
+        Ui.click(row, choose);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MP, WC);
+        params.bottomMargin = Ui.dp(this, 5);
+        container.addView(row, params);
+    }
+
+    private void startMirrorTest() {
+        if (mirrorTesting) return;
+        mirrorTesting = true;
+        mirrorTestingId = GitHubMirrors.MIRRORS.length > 0
+                ? GitHubMirrors.MIRRORS[0].id : null;
+        mirrorTestDone = 0;
+        mirrorTestTotal = GitHubMirrors.MIRRORS.length;
+        liveMirrorResults.clear();
+        if (overlayShown && OVERLAY_MIRRORS.equals(overlayKind)) showMirrorTestOverlay();
+        GitHubMirrors.runSpeedTest(getApplicationContext(), new GitHubMirrors.TestListener() {
+            @Override
+            public void onProgress(int index, int total, GitHubMirrors.TestResult result) {
+                runOnUiThread(() -> {
+                    liveMirrorResults.put(result.id, result);
+                    mirrorTestDone = index + 1;
+                    mirrorTestTotal = total;
+                    mirrorTestingId = index + 1 < total
+                            ? GitHubMirrors.MIRRORS[index + 1].id : null;
+                    if (!isFinishing() && !isDestroyed()
+                            && overlayShown && OVERLAY_MIRRORS.equals(overlayKind)) {
+                        showMirrorTestOverlay();
+                    }
+                });
+            }
+
+            @Override
+            public void onDone(GitHubMirrors.Snapshot snapshot) {
+                runOnUiThread(() -> {
+                    mirrorTesting = false;
+                    mirrorTestingId = null;
+                    mirrorSnapshot = snapshot;
+                    if (isFinishing() || isDestroyed()) return;
+                    GitHubMirrors.TestResult best = GitHubMirrors.fastest(snapshot);
+                    toast(best == null
+                            ? "测速完成：没有可用镜像"
+                            : "测速完成，最快：" + GitHubMirrors.mirrorName(best.id));
+                    if (overlayShown && OVERLAY_MIRRORS.equals(overlayKind)) {
+                        showMirrorTestOverlay();
+                    } else if (overlayShown && OVERLAY_SETTINGS.equals(overlayKind)) {
+                        showSettingsOverlay();
+                    }
+                });
+            }
+        });
+    }
+
     private String normalizeDohUrl(String input) {
         String value = input == null ? "" : input.trim();
         if (!value.startsWith("https://")) return null;
@@ -628,26 +906,57 @@ public class MainActivity extends Activity {
                 });
     }
 
+    private boolean canRequestPackageInstallsNow() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void openUnknownSourcesSettings() {
+        toast("请允许本应用安装未知应用");
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception error) {
+            toast("无法打开安装权限设置");
+        }
+    }
+
     private void installUpdate(File file) {
-        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            toast("请允许本应用安装未知应用");
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName())));
-            } catch (Exception error) {
-                toast("无法打开安装权限设置");
-            }
+        if (!canRequestPackageInstallsNow()) {
+            pendingUpdateApk = file;
+            pendingInstallUri = null;
+            openUnknownSourcesSettings();
             return;
         }
+        pendingUpdateApk = null;
         try {
             Uri uri = FileProvider.getUriForFile(this,
                     getPackageName() + ".fileprovider", file);
-            Intent intent = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            | Intent.FLAG_ACTIVITY_NEW_TASK);
-            pendingUpdateApk = null;
+            launchApkInstaller(uri);
+        } catch (Exception error) {
+            toast("无法打开安装器：" + error.getMessage());
+        }
+    }
+
+    private void launchApkInstaller(Uri uri) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, APK_MIME);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.setClipData(ClipData.newRawUri("apk", uri));
+            List<ResolveInfo> handlers = getPackageManager().queryIntentActivities(
+                    intent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (handlers.isEmpty()) {
+                toast("没有可用的安装器");
+                return;
+            }
+            for (ResolveInfo info : handlers) {
+                if (info.activityInfo != null && info.activityInfo.packageName != null) {
+                    grantUriPermission(info.activityInfo.packageName, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+            }
             startActivity(intent);
+            pendingInstallUri = null;
         } catch (Exception error) {
             toast("无法打开安装器：" + error.getMessage());
         }
@@ -700,9 +1009,11 @@ public class MainActivity extends Activity {
         downloadBar = new LinearLayout(this);
         downloadBar.setOrientation(LinearLayout.HORIZONTAL);
         downloadBar.setGravity(Gravity.CENTER_VERTICAL);
-        downloadBar.setBackgroundColor(Ui.SURFACE);
+        downloadBar.setBackground(Ui.rippleBg(this, Ui.SURFACE, 0, Ui.RIPPLE));
         downloadBar.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
         downloadBar.setVisibility(View.GONE);
+        downloadBar.setContentDescription("打开下载列表");
+        Ui.click(downloadBar, this::showDownloadsOverlay);
         downloadProgress = new ProgressBar(
                 this, null, android.R.attr.progressBarStyleHorizontal);
         downloadProgress.setMax(100);
@@ -818,6 +1129,7 @@ public class MainActivity extends Activity {
 
         setContentView(rootView);
         updateUi();
+        updateDownloadBar();
     }
 
     // ---------------------------------------------------------------------
@@ -1122,6 +1434,9 @@ public class MainActivity extends Activity {
             @Override
             public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s, LoadRequest request) {
                 String uri = request.uri;
+                if (uri != null && (uri.startsWith("http://") || uri.startsWith("https://"))) {
+                    tab.lastRequestUri = uri;
+                }
                 if (uri != null && (uri.startsWith("mailto:")
                         || uri.startsWith("tel:")
                         || uri.startsWith("market:")
@@ -1206,7 +1521,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onExternalResponse(GeckoSession s, WebResponse response) {
-                handleDownload(response);
+                handleDownload(tab, response);
             }
 
             @Override
@@ -1713,6 +2028,8 @@ public class MainActivity extends Activity {
         overlayHost.setVisibility(View.GONE);
         overlayShown = false;
         overlayKind = null;
+        downloadsAdapter = null;
+        downloadsEmptyView = null;
         geckoView.setVisibility(View.VISIBLE);
         chromeHandle.setVisibility(!chromeVisible && !fullscreen ? View.VISIBLE : View.GONE);
         if (loading && chromeVisible) progressBar.setVisibility(View.VISIBLE);
@@ -2151,21 +2468,36 @@ public class MainActivity extends Activity {
     }
 
     private void showDownloadsOverlay() {
-        List<Store.DownloadItem> downloads = store.downloads();
-        List<Row> rows = new ArrayList<>();
-        for (Store.DownloadItem item : downloads) {
-            Row row = new Row();
-            row.title = item.name;
-            row.subtitle = formatSize(item.size) + "  " + formatTime(item.time)
-                    + (item.uri != null && !item.uri.isEmpty() ? "  · 公共下载" : "");
-            row.actionLabel = "打开";
-            row.onClick = () -> openFile(item);
-            row.onAction = () -> openFile(item);
-            row.onLongClick = () -> deleteDownload(item);
-            rows.add(row);
+        List<Row> rows = buildDownloadRows();
+        if (overlayShown && OVERLAY_DOWNLOADS.equals(overlayKind)
+                && downloadsAdapter != null && downloadsEmptyView != null) {
+            downloadsAdapter.setRows(rows);
+            downloadsEmptyView.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+            return;
         }
-        showListOverlay("下载", OVERLAY_DOWNLOADS, rows,
-                "暂无下载。\n下载文件会保存到公共下载目录。", null, null);
+        overlayKind = OVERLAY_DOWNLOADS;
+        FrameLayout content = new FrameLayout(this);
+        ListView list = new ListView(this);
+        list.setBackgroundColor(Ui.BG);
+        list.setDivider(new ColorDrawable(Ui.DIVIDER));
+        list.setDividerHeight(1);
+        list.setCacheColorHint(Color.TRANSPARENT);
+        list.setSelector(new ColorDrawable(Ui.SURFACE2));
+        downloadsAdapter = new RowAdapter(rows);
+        list.setAdapter(downloadsAdapter);
+        content.addView(list, new FrameLayout.LayoutParams(MP, MP));
+
+        TextView empty = Ui.text(this,
+                "暂无下载。\n网页下载会显示在“下载中”，可暂停、继续和断点续传。",
+                12, Ui.DIM);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(Ui.dp(this, 16), Ui.dp(this, 16),
+                Ui.dp(this, 16), Ui.dp(this, 16));
+        empty.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+        downloadsEmptyView = empty;
+        content.addView(empty, new FrameLayout.LayoutParams(MP, MP));
+
+        showOverlay(overlayBase("下载", content, null, null));
     }
 
     private void showPasswordsOverlay() {
@@ -2235,6 +2567,10 @@ public class MainActivity extends Activity {
                 });
         addSetting(container, "DoH 服务器",
                 store.dohProviderName(), this::showDohProviderDialog);
+        addSetting(container, "GitHub 下载镜像",
+                GitHubMirrors.settingLabel(store), this::showMirrorSelectDialog);
+        addSetting(container, "镜像测速", "测试并选择最快镜像",
+                this::showMirrorTestOverlay);
         addSetting(container, "保存密码",
                 store.passwordsEnabled() ? "开" : "关", () -> {
                     store.setPasswordsEnabled(!store.passwordsEnabled());
@@ -2509,8 +2845,20 @@ public class MainActivity extends Activity {
     // Downloads
     // ---------------------------------------------------------------------
 
-    private void handleDownload(WebResponse response) {
-        if (response.body == null) {
+    private void handleDownload(BrowserTab tab, WebResponse response) {
+        if (response == null) {
+            toast("无法下载：没有内容");
+            return;
+        }
+        String uri = response.uri == null ? "" : response.uri;
+        // GitHub release downloads redirect to a signed URL that expires. Remember the original
+        // asset URL so pause/resume/reopen works later and mirrors proxy the canonical URL.
+        if (tab != null && GitHubMirrors.isSignedGitHubAssetUrl(uri)
+                && GitHubMirrors.isGitHubAssetUrl(tab.lastRequestUri)) {
+            uri = tab.lastRequestUri;
+        }
+        boolean http = uri.startsWith("http://") || uri.startsWith("https://");
+        if (response.body == null && !http) {
             toast("无法下载：没有内容");
             return;
         }
@@ -2530,53 +2878,52 @@ public class MainActivity extends Activity {
         if (name == null || name.isEmpty()) name = "download";
         name = sanitizeFileName(name);
         long total = parseContentLength(headerValue(response, "Content-Length"));
-
-        File directory = new File(getCacheDir(), "downloads");
-        if (!directory.exists() && !directory.mkdirs()) {
-            toast("无法创建下载缓存目录");
+        String encoding = headerValue(response, "Content-Encoding");
+        if (encoding != null && !encoding.isEmpty()
+                && !"identity".equalsIgnoreCase(encoding.trim())) {
+            total = -1;
+        }
+        String referer = current != null && isWebUrl(current.url) ? current.url : "";
+        DownloadManager.Task task = downloadManager.enqueue(
+                uri, name, mime, total, referer, response.body);
+        if (task == null) {
+            toast("无法下载：没有内容");
             return;
         }
-        File temp = new File(directory, name + ".part");
-        final DownloadTask task = new DownloadTask(name, mime, temp, total);
-        activeDownload = task;
-        showDownloadProgress(task);
         toast("开始下载：" + name);
+        ensureStoragePermissionForDownloads();
+    }
 
-        new Thread(() -> {
-            long done = 0;
-            long lastUpdate = 0;
-            try (InputStream input = response.body;
-                 FileOutputStream output = new FileOutputStream(temp)) {
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = input.read(buffer)) > 0) {
-                    output.write(buffer, 0, count);
-                    done += count;
-                    task.done = done;
-                    long now = System.currentTimeMillis();
-                    if (now - lastUpdate > 400) {
-                        lastUpdate = now;
-                        runOnUiThread(() -> {
-                            if (activeDownload == task) showDownloadProgress(task);
-                        });
-                    }
-                }
-                task.done = done;
-                runOnUiThread(() -> {
-                    if (activeDownload == task) showDownloadProgress(task);
-                    finishDownload(task);
-                });
-            } catch (Exception error) {
-                if (temp.exists()) temp.delete();
-                runOnUiThread(() -> {
-                    if (activeDownload == task) {
-                        activeDownload = null;
-                        downloadBar.setVisibility(View.GONE);
-                    }
-                    toast("下载失败：" + error.getMessage());
-                });
-            }
-        }).start();
+    private void ensureStoragePermissionForDownloads() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
+            return;
+        }
+        if (hasWritePermission() || writePermissionRequested) return;
+        writePermissionRequested = true;
+        requestPermissions(
+                new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                REQ_WRITE_STORAGE);
+    }
+
+    private boolean hasWritePermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_WRITE_STORAGE) return;
+        if (grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            toast("已允许存储权限，文件会保存到公共下载目录");
+        } else {
+            toast("未授予存储权限，文件会保存到应用下载目录");
+        }
     }
 
     private long parseContentLength(String value) {
@@ -2595,214 +2942,173 @@ public class MainActivity extends Activity {
         return value.isEmpty() ? "download" : value;
     }
 
-    private String uniqueFileName(File directory, String name) {
-        File file = new File(directory, name);
-        int dot = name.lastIndexOf('.');
-        String base = dot > 0 ? name.substring(0, dot) : name;
-        String extension = dot > 0 ? name.substring(dot) : "";
-        int counter = 1;
-        while (file.exists()) {
-            file = new File(directory, base + " (" + counter + ")" + extension);
-            counter++;
+    private List<Row> buildDownloadRows() {
+        List<Row> rows = new ArrayList<>();
+        List<DownloadManager.Task> active = downloadManager.activeTasks();
+        List<Store.DownloadItem> downloads = store.downloads();
+        if (!active.isEmpty()) {
+            rows.add(Row.header("下载中", String.valueOf(active.size())));
+            for (DownloadManager.Task task : active) {
+                final String id = task.id;
+                final String name = task.name;
+                Row row = new Row();
+                row.title = name;
+                row.subtitle = describeTask(task);
+                if (task.status == DownloadManager.Task.STATUS_DOWNLOADING
+                        || task.status == DownloadManager.Task.STATUS_QUEUED) {
+                    int percent = task.percent();
+                    row.progress = percent >= 0 ? percent : -2;
+                    row.actionLabel = "暂停";
+                    row.onAction = () -> downloadManager.pause(id);
+                    row.onClick = row.onAction;
+                    row.onLongClick = () -> confirmCancelTask(id, name);
+                } else if (task.status == DownloadManager.Task.STATUS_PAUSED) {
+                    row.progress = task.percent();
+                    row.actionLabel = "继续";
+                    row.onAction = () -> downloadManager.resume(id);
+                    row.onClick = row.onAction;
+                    row.onLongClick = () -> confirmCancelTask(id, name);
+                } else if (task.status == DownloadManager.Task.STATUS_FAILED) {
+                    row.progress = task.percent();
+                    row.actionLabel = "重试";
+                    row.onAction = () -> downloadManager.resume(id);
+                    row.onClick = row.onAction;
+                    row.onLongClick = () -> confirmCancelTask(id, name);
+                } else {
+                    row.progress = task.percent();
+                }
+                rows.add(row);
+            }
         }
-        return file.getName();
+        if (!downloads.isEmpty()) {
+            rows.add(Row.header("已完成", String.valueOf(downloads.size())));
+            for (Store.DownloadItem item : downloads) {
+                Row row = new Row();
+                boolean apk = isApkItem(item);
+                row.title = item.name;
+                row.subtitle = formatSize(item.size) + "  " + formatTime(item.time)
+                        + (apk ? "  · 安装包"
+                        : (item.uri != null && !item.uri.isEmpty() ? "  · 公共下载" : ""));
+                row.actionLabel = apk ? "安装" : "打开";
+                row.onClick = () -> {
+                    if (apk) installDownloadedApk(item);
+                    else openFile(item);
+                };
+                row.onAction = row.onClick;
+                row.onLongClick = () -> deleteDownload(item);
+                rows.add(row);
+            }
+        }
+        return rows;
     }
 
-    private void showDownloadProgress(DownloadTask task) {
-        if (downloadBar == null || task == null) return;
-        if (hideDownloadBar != null) {
-            uiHandler.removeCallbacks(hideDownloadBar);
-            hideDownloadBar = null;
+    private String describeTask(DownloadManager.Task task) {
+        int percent = task.percent();
+        StringBuilder text = new StringBuilder();
+        if (task.status == DownloadManager.Task.STATUS_FAILED) {
+            text.append("失败");
+            if (task.error != null && !task.error.isEmpty()) {
+                text.append("：").append(task.error);
+            }
+            if (percent >= 0) text.append(" · 已下载 ").append(percent).append("%");
+            return text.toString();
+        }
+        if (task.status == DownloadManager.Task.STATUS_PAUSED) {
+            text.append("已暂停");
+        } else if (task.status == DownloadManager.Task.STATUS_SAVING) {
+            text.append("正在保存…");
+        } else if (task.status == DownloadManager.Task.STATUS_QUEUED) {
+            text.append("排队中");
+        } else {
+            if (task.speedBps > 0) text.append(formatSpeed(task.speedBps)).append(" · ");
+            text.append("下载中");
+        }
+        if (percent >= 0) {
+            text.append(" · ").append(formatSize(task.done)).append(" / ")
+                    .append(formatSize(task.total)).append(" · ").append(percent).append("%");
+        } else if (task.done > 0) {
+            text.append(" · ").append(formatSize(task.done));
+        }
+        return text.toString();
+    }
+
+    private void confirmCancelTask(String id, String name) {
+        confirmDialog("取消下载",
+                "删除“" + name + "”的下载任务和已下载的部分吗？",
+                () -> downloadManager.cancel(id));
+    }
+
+    private void updateDownloadBar() {
+        if (downloadBar == null) return;
+        List<DownloadManager.Task> active = downloadManager.activeTasks();
+        DownloadManager.Task primary = null;
+        int priority = Integer.MAX_VALUE;
+        for (DownloadManager.Task task : active) {
+            int rank;
+            switch (task.status) {
+                case DownloadManager.Task.STATUS_DOWNLOADING: rank = 0; break;
+                case DownloadManager.Task.STATUS_QUEUED: rank = 1; break;
+                case DownloadManager.Task.STATUS_PAUSED: rank = 2; break;
+                case DownloadManager.Task.STATUS_FAILED: rank = 3; break;
+                default: rank = 4; break;
+            }
+            if (rank < priority) {
+                priority = rank;
+                primary = task;
+            }
+        }
+        if (primary == null) {
+            downloadBar.setVisibility(View.GONE);
+            return;
         }
         downloadBar.setVisibility(View.VISIBLE);
-        if (task.total > 0) {
-            int percent = (int) Math.min(100, task.done * 100 / task.total);
+        int percent = primary.percent();
+        if (percent >= 0 && primary.status != DownloadManager.Task.STATUS_SAVING) {
             downloadProgress.setIndeterminate(false);
             downloadProgress.setProgress(percent);
-            downloadLabel.setText(task.name + "  " + percent + "%");
-        } else {
+        } else if (primary.status == DownloadManager.Task.STATUS_DOWNLOADING
+                && primary.total <= 0) {
             downloadProgress.setIndeterminate(true);
-            downloadLabel.setText(task.name);
-        }
-    }
-
-    private void hideDownloadProgressDelayed() {
-        if (downloadBar == null) return;
-        if (hideDownloadBar != null) {
-            uiHandler.removeCallbacks(hideDownloadBar);
-        }
-        hideDownloadBar = () -> downloadBar.setVisibility(View.GONE);
-        uiHandler.postDelayed(hideDownloadBar, 1500);
-    }
-
-    private void finishDownload(DownloadTask task) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            new Thread(() -> MediaStoreSaver.save(this, task)).start();
-            return;
-        }
-        if (hasWritePermission()) {
-            new Thread(() -> saveToPublicDownloads(task)).start();
-            return;
-        }
-        pendingDownload = task;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            requestPermissions(
-                    new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                    REQ_WRITE_STORAGE);
-            toast("需要存储权限才能保存到公共下载目录");
         } else {
-            new Thread(() -> saveToAppDownloads(task)).start();
+            downloadProgress.setIndeterminate(false);
+            downloadProgress.setProgress(percent >= 0 ? percent : 0);
         }
-    }
-
-    private boolean hasWritePermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
-        return ContextCompat.checkSelfPermission(
-                this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    @Override
-    public void onRequestPermissionsResult(
-            int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_WRITE_STORAGE) return;
-        DownloadTask task = pendingDownload;
-        pendingDownload = null;
-        if (task == null) return;
-        if (grantResults.length > 0
-                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            new Thread(() -> saveToPublicDownloads(task)).start();
-        } else {
-            toast("未授予存储权限，保存到应用目录");
-            new Thread(() -> saveToAppDownloads(task)).start();
+        String label = primary.name;
+        if (primary.status == DownloadManager.Task.STATUS_PAUSED) {
+            label += " 已暂停";
+        } else if (primary.status == DownloadManager.Task.STATUS_FAILED) {
+            label += " 失败";
+        } else if (primary.status == DownloadManager.Task.STATUS_SAVING) {
+            label += " 保存中";
+        } else if (primary.status == DownloadManager.Task.STATUS_QUEUED) {
+            label += " 排队中";
+        } else if (percent >= 0) {
+            label += " " + percent + "%";
         }
+        if (active.size() > 1) label += " (+" + (active.size() - 1) + ")";
+        downloadLabel.setText(label);
     }
 
-    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
-    private static final class MediaStoreSaver {
-        static void save(MainActivity activity, DownloadTask task) {
-            Uri uri = null;
-            try {
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.Downloads.DISPLAY_NAME, task.name);
-                values.put(MediaStore.Downloads.MIME_TYPE,
-                        task.mime == null || task.mime.isEmpty()
-                                ? "application/octet-stream" : task.mime);
-                values.put(MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS);
-                values.put(MediaStore.Downloads.IS_PENDING, 1);
-                uri = activity.getContentResolver().insert(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri == null) throw new IOException("无法创建下载记录");
-                try (OutputStream output =
-                             activity.getContentResolver().openOutputStream(uri)) {
-                    if (output == null) throw new IOException("无法打开下载文件");
-                    activity.copyFile(task.temp, output);
-                }
-                ContentValues done = new ContentValues();
-                done.put(MediaStore.Downloads.IS_PENDING, 0);
-                activity.getContentResolver().update(uri, done, null, null);
-                task.temp.delete();
-                final Uri finalUri = uri;
-                activity.runOnUiThread(() -> {
-                    activity.store.addDownload(
-                            task.name, "", task.mime, finalUri.toString(), task.done);
-                    activity.downloadComplete(task);
-                });
-            } catch (Exception error) {
-                if (uri != null) {
-                    try {
-                        activity.getContentResolver().delete(uri, null, null);
-                    } catch (Exception ignored) {
-                    }
-                }
-                activity.runOnUiThread(() -> {
-                    activity.toast("公共下载目录不可用，保存到应用目录");
-                    new Thread(() -> activity.saveToAppDownloads(task)).start();
-                });
-            }
+    private String formatSpeed(long bytesPerSecond) {
+        if (bytesPerSecond <= 0) return "";
+        if (bytesPerSecond < 1024) {
+            return bytesPerSecond + " B/s";
         }
-    }
-
-    private void saveToPublicDownloads(DownloadTask task) {
-        try {
-            File directory = Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS);
-            if (directory == null) throw new IOException("公共下载目录不可用");
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw new IOException("无法创建公共下载目录");
-            }
-            String finalName = uniqueFileName(directory, task.name);
-            File target = new File(directory, finalName);
-            try (FileOutputStream output = new FileOutputStream(target)) {
-                copyFile(task.temp, output);
-            }
-            task.temp.delete();
-            MediaScannerConnection.scanFile(
-                    this, new String[]{target.getAbsolutePath()}, null, null);
-            runOnUiThread(() -> {
-                store.addDownload(finalName, target.getAbsolutePath(),
-                        task.mime, "", task.done);
-                downloadComplete(task);
-            });
-        } catch (Exception error) {
-            runOnUiThread(() -> {
-                toast("公共下载目录不可用，保存到应用目录");
-                new Thread(() -> saveToAppDownloads(task)).start();
-            });
+        if (bytesPerSecond < 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f KB/s", bytesPerSecond / 1024.0);
         }
-    }
-
-    private void saveToAppDownloads(DownloadTask task) {
-        try {
-            File directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-            if (directory == null) directory = new File(getFilesDir(), "Download");
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw new IOException("无法创建应用下载目录");
-            }
-            String finalName = uniqueFileName(directory, task.name);
-            File target = new File(directory, finalName);
-            try (FileOutputStream output = new FileOutputStream(target)) {
-                copyFile(task.temp, output);
-            }
-            task.temp.delete();
-            runOnUiThread(() -> {
-                store.addDownload(finalName, target.getAbsolutePath(),
-                        task.mime, "", task.done);
-                downloadComplete(task);
-            });
-        } catch (Exception error) {
-            runOnUiThread(() -> {
-                if (activeDownload == task) {
-                    activeDownload = null;
-                    downloadBar.setVisibility(View.GONE);
-                }
-                toast("下载保存失败：" + error.getMessage());
-            });
-        }
-    }
-
-    private void copyFile(File source, OutputStream output) throws IOException {
-        try (InputStream input = new FileInputStream(source)) {
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = input.read(buffer)) > 0) {
-                output.write(buffer, 0, count);
-            }
-        }
-    }
-
-    private void downloadComplete(DownloadTask task) {
-        activeDownload = null;
-        toast("下载完成：" + task.name);
-        hideDownloadProgressDelayed();
-        refreshDownloadsOverlay();
+        return String.format(Locale.US, "%.2f MB/s", bytesPerSecond / 1024.0 / 1024.0);
     }
 
     private void refreshDownloadsOverlay() {
-        if (overlayShown && OVERLAY_DOWNLOADS.equals(overlayKind)) {
-            showDownloadsOverlay();
+        if (!overlayShown || !OVERLAY_DOWNLOADS.equals(overlayKind)
+                || downloadsAdapter == null) {
+            return;
+        }
+        List<Row> rows = buildDownloadRows();
+        downloadsAdapter.setRows(rows);
+        if (downloadsEmptyView != null) {
+            downloadsEmptyView.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -2823,25 +3129,61 @@ public class MainActivity extends Activity {
         return mime == null ? "*/*" : mime;
     }
 
-    private void openFile(Store.DownloadItem item) {
-        String mime = item.mime == null || item.mime.isEmpty()
-                ? guessMime(item.name) : item.mime;
+    private boolean isApkItem(Store.DownloadItem item) {
+        if (item == null) return false;
+        return DownloadManager.isApkName(item.name) || APK_MIME.equals(item.mime);
+    }
+
+    private Uri resolveDownloadUri(Store.DownloadItem item) {
+        if (item == null) return null;
         try {
-            Uri uri;
             if (item.uri != null && !item.uri.isEmpty()) {
-                uri = Uri.parse(item.uri);
+                Uri uri = Uri.parse(item.uri);
                 try (InputStream input = getContentResolver().openInputStream(uri)) {
                     if (input == null) throw new IOException("文件不存在");
                 }
-            } else {
-                File file = new File(item.path);
-                if (!file.exists()) {
-                    toast("文件不存在");
-                    return;
-                }
-                uri = FileProvider.getUriForFile(
-                        this, getPackageName() + ".fileprovider", file);
+                return uri;
             }
+            if (item.path == null || item.path.isEmpty()) {
+                toast("文件不存在");
+                return null;
+            }
+            File file = new File(item.path);
+            if (!file.exists()) {
+                toast("文件不存在");
+                return null;
+            }
+            return FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", file);
+        } catch (Exception error) {
+            toast("文件不存在或无法访问");
+            return null;
+        }
+    }
+
+    private void installDownloadedApk(Store.DownloadItem item) {
+        Uri uri = resolveDownloadUri(item);
+        if (uri == null) return;
+        if (!canRequestPackageInstallsNow()) {
+            pendingInstallUri = uri.toString();
+            pendingUpdateApk = null;
+            openUnknownSourcesSettings();
+            return;
+        }
+        pendingInstallUri = null;
+        launchApkInstaller(uri);
+    }
+
+    private void openFile(Store.DownloadItem item) {
+        if (isApkItem(item)) {
+            installDownloadedApk(item);
+            return;
+        }
+        String mime = item.mime == null || item.mime.isEmpty()
+                ? guessMime(item.name) : item.mime;
+        try {
+            Uri uri = resolveDownloadUri(item);
+            if (uri == null) return;
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, mime);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -2863,21 +3205,6 @@ public class MainActivity extends Activity {
         store.removeDownload(item);
         showDownloadsOverlay();
         toast("已删除下载");
-    }
-
-    private static final class DownloadTask {
-        final String name;
-        final String mime;
-        final File temp;
-        final long total;
-        long done;
-
-        DownloadTask(String name, String mime, File temp, long total) {
-            this.name = name;
-            this.mime = mime;
-            this.temp = temp;
-            this.total = total;
-        }
     }
 
     // ---------------------------------------------------------------------
@@ -3054,12 +3381,16 @@ public class MainActivity extends Activity {
         if (toolbar != null) ScreenInsets.applyChromePadding(toolbar);
         if (overlayHost != null) ScreenInsets.applyOverlayPadding(overlayHost);
         applyPageInsets();
-        if (pendingUpdateApk != null
-                && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+        if (pendingUpdateApk != null && canRequestPackageInstallsNow()) {
             File apk = pendingUpdateApk;
             pendingUpdateApk = null;
             installUpdate(apk);
+        } else if (pendingInstallUri != null && canRequestPackageInstallsNow()) {
+            String uri = pendingInstallUri;
+            pendingInstallUri = null;
+            launchApkInstaller(Uri.parse(uri));
         }
+        updateDownloadBar();
         if (current != null) {
             try {
                 current.session.setActive(true);
@@ -3129,8 +3460,8 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (uiHandler != null) {
             if (hideToast != null) uiHandler.removeCallbacks(hideToast);
-            if (hideDownloadBar != null) uiHandler.removeCallbacks(hideDownloadBar);
         }
+        if (downloadManager != null) downloadManager.removeListener(downloadListener);
         if (geckoView != null) {
             try {
                 geckoView.releaseSession();
@@ -3170,20 +3501,33 @@ public class MainActivity extends Activity {
         String subtitle;
         String actionLabel;
         boolean highlight;
+        boolean header;
+        /** -1 hidden, -2 indeterminate, 0..100 determinate progress. */
+        int progress = -1;
         Runnable onClick;
         Runnable onAction;
         Runnable onLongClick;
+
+        static Row header(String title, String detail) {
+            Row row = new Row();
+            row.header = true;
+            row.title = title;
+            row.subtitle = detail;
+            return row;
+        }
     }
 
     private static final class Holder {
         final TextView title;
         final TextView subtitle;
         final TextView action;
+        final ProgressBar progressBar;
 
-        Holder(TextView title, TextView subtitle, TextView action) {
+        Holder(TextView title, TextView subtitle, TextView action, ProgressBar progressBar) {
             this.title = title;
             this.subtitle = subtitle;
             this.action = action;
+            this.progressBar = progressBar;
         }
     }
 
@@ -3217,7 +3561,36 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public int getViewTypeCount() {
+            return 2;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return rows.get(position).header ? 0 : 1;
+        }
+
+        @Override
         public View getView(int position, View convertView, ViewGroup parent) {
+            Row row = rows.get(position);
+            if (row.header) {
+                TextView header;
+                if (convertView instanceof TextView) {
+                    header = (TextView) convertView;
+                } else {
+                    header = Ui.text(MainActivity.this, "", 10, Ui.DIM);
+                    header.setTypeface(Typeface.DEFAULT_BOLD);
+                    header.setBackgroundColor(Ui.BG);
+                    header.setPadding(Ui.dp(MainActivity.this, 8),
+                            Ui.dp(MainActivity.this, 8),
+                            Ui.dp(MainActivity.this, 8),
+                            Ui.dp(MainActivity.this, 4));
+                }
+                String detail = row.subtitle == null || row.subtitle.isEmpty()
+                        ? "" : "  " + row.subtitle;
+                header.setText(row.title + detail);
+                return header;
+            }
             LinearLayout root;
             Holder holder;
             if (convertView == null) {
@@ -3243,6 +3616,19 @@ public class MainActivity extends Activity {
                 subtitleParams.topMargin = Ui.dp(MainActivity.this, 2);
                 textColumn.addView(title);
                 textColumn.addView(subtitle, subtitleParams);
+
+                ProgressBar bar = new ProgressBar(MainActivity.this, null,
+                        android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(100);
+                bar.setVisibility(View.GONE);
+                if (bar.getProgressDrawable() != null) {
+                    bar.getProgressDrawable().setColorFilter(
+                            Ui.ACCENT, PorterDuff.Mode.SRC_IN);
+                }
+                LinearLayout.LayoutParams barParams =
+                        new LinearLayout.LayoutParams(MP, Ui.dp(MainActivity.this, 4));
+                barParams.topMargin = Ui.dp(MainActivity.this, 4);
+                textColumn.addView(bar, barParams);
                 root.addView(textColumn);
 
                 TextView action = Ui.text(MainActivity.this, "", 11, Ui.ACCENT);
@@ -3250,19 +3636,29 @@ public class MainActivity extends Activity {
                         Ui.dp(MainActivity.this, 4), Ui.dp(MainActivity.this, 4));
                 root.addView(action);
 
-                holder = new Holder(title, subtitle, action);
+                holder = new Holder(title, subtitle, action, bar);
                 root.setTag(holder);
                 convertView = root;
             } else {
                 holder = (Holder) convertView.getTag();
             }
 
-            Row row = rows.get(position);
             holder.title.setText(row.title);
             holder.title.setTextColor(row.highlight ? Ui.ACCENT : Ui.TEXT);
             holder.subtitle.setText(row.subtitle == null ? "" : row.subtitle);
             holder.subtitle.setVisibility(
                     row.subtitle == null || row.subtitle.isEmpty() ? View.GONE : View.VISIBLE);
+            if (row.progress >= 0) {
+                holder.progressBar.setVisibility(View.VISIBLE);
+                holder.progressBar.setIndeterminate(false);
+                holder.progressBar.setProgress(Math.min(100, row.progress));
+            } else if (row.progress == -2) {
+                holder.progressBar.setVisibility(View.VISIBLE);
+                holder.progressBar.setIndeterminate(true);
+            } else {
+                holder.progressBar.setVisibility(View.GONE);
+                holder.progressBar.setIndeterminate(false);
+            }
             holder.action.setText(row.actionLabel == null ? "" : row.actionLabel);
             holder.action.setTextColor("删除".equals(row.actionLabel) ? Ui.DANGER : Ui.ACCENT);
             holder.action.setVisibility(row.actionLabel == null ? View.GONE : View.VISIBLE);

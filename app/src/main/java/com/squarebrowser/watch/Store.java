@@ -245,6 +245,24 @@ public final class Store {
         prefs.edit().putInt("tab_limit", Math.max(0, value)).apply();
     }
 
+    public String githubMirror() {
+        String value = prefs.getString("github_mirror", "auto");
+        return value == null || value.isEmpty() ? "auto" : value;
+    }
+
+    public void setGithubMirror(String value) {
+        prefs.edit().putString("github_mirror",
+                value == null || value.isEmpty() ? "auto" : value).apply();
+    }
+
+    public String mirrorTestJson() {
+        return prefs.getString("mirror_test", "");
+    }
+
+    public void setMirrorTestJson(String value) {
+        prefs.edit().putString("mirror_test", value == null ? "" : value).apply();
+    }
+
     // ---------------------------------------------------------------------
     // Bookmarks
     // ---------------------------------------------------------------------

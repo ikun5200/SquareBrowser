@@ -17,8 +17,6 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -29,15 +27,6 @@ final class UpdateChecker {
     private static final String TAG = "UpdateChecker";
     private static final String REPO = "ikun5200/SquareBrowser";
     private static final String RAW = "https://raw.githubusercontent.com/" + REPO + "/main/";
-    private static final String[] MANIFEST_URLS = {
-            "https://ghproxy.net/" + RAW + "update.json",
-            "https://gh-proxy.com/" + RAW + "update.json",
-            RAW + "update.json"
-    };
-    private static final String[] MIRROR_PREFIXES = {
-            "https://ghproxy.net/",
-            "https://gh-proxy.com/"
-    };
 
     interface CheckCallback {
         void onResult(UpdateInfo info); // null when already current
@@ -80,7 +69,10 @@ final class UpdateChecker {
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             String lastError = "网络不可用";
-            for (String manifestUrl : MANIFEST_URLS) {
+            // Hashing a tiny manifest is not meaningful for speed; use cached ranking or the
+            // built-in order and avoid blocking update checks on a network probe.
+            for (String manifestUrl : GitHubMirrors.resolveUrls(
+                    context, RAW + "update.json", false)) {
                 try {
                     String json = readText(manifestUrl);
                     UpdateInfo info = parse(json);
@@ -126,7 +118,7 @@ final class UpdateChecker {
             } catch (Throwable ignored) {
             }
             String lastError = "下载失败";
-            for (String url : downloadUrls(info.url)) {
+            for (String url : GitHubMirrors.resolveUrls(context, info.url)) {
                 try {
                     long total = downloadTo(url, target,
                             (done, size) -> {
@@ -155,16 +147,6 @@ final class UpdateChecker {
             String reason = lastError;
             main.post(() -> callback.onError(reason));
         }, "update-download").start();
-    }
-
-    private static List<String> downloadUrls(String raw) {
-        List<String> urls = new ArrayList<>();
-        if (raw == null || raw.isEmpty()) return urls;
-        if (raw.startsWith("https://github.com/")) {
-            for (String prefix : MIRROR_PREFIXES) urls.add(prefix + raw);
-        }
-        urls.add(raw);
-        return urls;
     }
 
     private static UpdateInfo parse(String json) throws Exception {
